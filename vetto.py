@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from playwright.sync_api import Page, Route
 
-MEDIA_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".webp", ".gif", ".mp4", ".mov"})
+MEDIA_EXTENSIONS = frozenset(
+    {".jpg", ".jpeg", ".png", ".heic", ".webp", ".gif", ".mp4", ".mov"}
+)
 CDP_URL = "http://127.0.0.1:9222"
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent / "chrome-cdp-profile"
 PHOTOS_SEARCH_URL = "https://photos.google.com/search/{query}"
@@ -37,7 +39,9 @@ class BrowserConnectionError(RuntimeError):
     """Raised when Vetto cannot attach to a running Chrome CDP session."""
 
 
-def get_chrome_launch_command(profile_dir: Path = DEFAULT_PROFILE_DIR, platform: str = sys.platform) -> str:
+def get_chrome_launch_command(
+    profile_dir: Path = DEFAULT_PROFILE_DIR, platform: str = sys.platform
+) -> str:
     """Return the OS-appropriate command to start Chrome with CDP enabled."""
     chrome_cmd = CHROME_BINARIES.get(platform, DEFAULT_CHROME_BINARY)
     return (
@@ -89,10 +93,14 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
                     "Make sure Chrome is running with remote debugging enabled:\n"
                     f"  {launch_cmd}"
                 ) from exc
-            raise BrowserConnectionError(f"Failed to connect to Chrome at {cdp_url}: {exc}") from exc
+            raise BrowserConnectionError(
+                f"Failed to connect to Chrome at {cdp_url}: {exc}"
+            ) from exc
 
         if not browser.contexts:
-            raise BrowserConnectionError("No open browser context found in Chrome CDP session.")
+            raise BrowserConnectionError(
+                "No open browser context found in Chrome CDP session."
+            )
 
         page = browser.contexts[0].new_page()
         page.route("**/*", block_media)
