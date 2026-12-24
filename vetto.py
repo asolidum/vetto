@@ -23,9 +23,6 @@ PHOTOS_SEARCH_URL = "https://photos.google.com/search/{query}"
 PAGE_TIMEOUT_MS = 15_000
 RESULT_WAIT_SECONDS = 1.5
 JITTER_RANGE_SECONDS = (1.0, 2.0)
-
-BLOCKED_RESOURCE_TYPES = frozenset({"image", "media"})
-BLOCKED_URL_SUBSTRINGS = ("googleusercontent.com",)
 MISSING_INDICATORS = ("No results", "Try another search")
 
 CHROME_BINARIES = {
@@ -51,11 +48,16 @@ def get_chrome_launch_command(
 
 
 def block_media(route: Route) -> None:
-    """Abort image/video and Google CDN requests to keep bandwidth near zero."""
+    """Abort only image/video payloads while letting UI styles and scripts load."""
     request = route.request
+    if request.resource_type in {"stylesheet", "script", "font", "xhr", "fetch", "document"}:
+        route.continue_()
+        return
+
     should_block = (
-        request.resource_type in BLOCKED_RESOURCE_TYPES
-        or any(host in request.url for host in BLOCKED_URL_SUBSTRINGS)
+        request.resource_type == "media"
+        or "lh3.googleusercontent.com/pw/" in request.url
+        or "video-downloads.googleusercontent.com" in request.url
     )
     if should_block:
         route.abort()
