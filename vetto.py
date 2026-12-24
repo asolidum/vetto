@@ -301,7 +301,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify whether local media files are backed up to Google Photos."
     )
-    parser.add_argument("folder", help="Path to the local folder containing media files.")
+    parser.add_argument(
+        "folder", help="Path to the local folder containing media files."
+    )
     return parser.parse_args(argv)
 
 
