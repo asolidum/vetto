@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import re
 import sys
 import time
 import urllib.parse
@@ -18,13 +19,17 @@ MEDIA_EXTENSIONS = frozenset(
 )
 CDP_URL = "http://127.0.0.1:9222"
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent / "chrome-cdp-profile"
-PHOTOS_SEARCH_URL = "https://photos.google.com/search/{query}"
-
+PHOTOS_BASE_URL = "https://photos.google.com/"
 PAGE_TIMEOUT_MS = 15_000
-RESULT_WAIT_SECONDS = 1.5
+INFO_PANEL_WAIT_SECONDS = 0.8
+INFO_BTN_SELECTOR = (
+    "[aria-label='Info'], [aria-label*='Open info'], "
+    "[role='button']:has-text('Info'), button:has-text('Info')"
+)
+MAX_RESULT_CHECKS = 50
 JITTER_RANGE_SECONDS = (1.0, 2.0)
 MISSING_INDICATORS = ("No results", "Try another search")
-
+RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
 CHROME_BINARIES = {
     "win32": '& "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"',
     "darwin": "/Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome",
@@ -47,6 +52,11 @@ def get_chrome_launch_command(
     )
 
 
+def build_search_query(filename: str) -> str:
+    """Preserve literal filename tokens (including '_' and '.') for Google Photos search."""
+    return filename.strip()
+
+
 def block_media(route: Route) -> None:
     """Abort only image/video payloads while letting UI styles and scripts load."""
     request = route.request
@@ -65,12 +75,15 @@ def block_media(route: Route) -> None:
         route.continue_()
 
 
-def collect_media_files(folder: Path) -> list[str]:
-    """Return sorted media filenames directly inside ``folder``."""
+def collect_media_files(folder: Path) -> list[Path]:
+    """Return sorted media file paths directly inside folder."""
     return sorted(
-        entry.name
-        for entry in folder.iterdir()
-        if entry.is_file() and entry.suffix.lower() in MEDIA_EXTENSIONS
+        (
+            entry
+            for entry in folder.iterdir()
+            if entry.is_file() and entry.suffix.lower() in MEDIA_EXTENSIONS
+        ),
+        key=lambda p: p.name,
     )
 
 
@@ -109,37 +122,152 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
         try:
             yield page
         finally:
-            # Close only the temporary tab; leave the user's Chrome window running.
             page.close()
 
 
-def check_media_file(page: Page, filename: str) -> bool:
-    """Search Google Photos for ``filename`` and return True if found."""
-    encoded_name = urllib.parse.quote(filename)
-    url = PHOTOS_SEARCH_URL.format(query=encoded_name)
-    page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+def collect_result_hrefs(
+    page: Page, max_checks: int, max_scrolls: int = 8
+) -> tuple[list[str], set[str]]:
+    """Scroll and collect deduplicated photo result hrefs and photo IDs."""
+    result_links = page.locator(RESULT_LINK_SELECTOR)
+    seen_ids: set[str] = set()
+    hrefs: list[str] = []
+    stale_rounds = 0
 
-    # Allow search results or the empty-state text to render.
-    time.sleep(RESULT_WAIT_SECONDS)
-    body_text = page.inner_text("body")
-    return not is_missing_in_results(body_text)
+    for _ in range(max_scrolls + 1):
+        before_count = len(seen_ids)
+        count = result_links.count()
+        for i in range(count):
+            href = result_links.nth(i).get_attribute("href")
+            if not href:
+                continue
+            match = re.search(r"/photo/([^/?#]+)", href)
+            photo_id = match.group(1) if match else href
+            if photo_id in seen_ids:
+                continue
+            seen_ids.add(photo_id)
+            hrefs.append(href)
+            if len(hrefs) >= max_checks:
+                return hrefs, seen_ids
+
+        if len(seen_ids) == before_count:
+            stale_rounds += 1
+            if stale_rounds >= 2:
+                break
+        else:
+            stale_rounds = 0
+
+        page.evaluate("window.scrollBy(0, Math.round(window.innerHeight * 1.5))")
+        page.wait_for_timeout(1_200)
+
+    return hrefs, seen_ids
 
 
-def print_summary(total_files: int, missing_files: list[str]) -> None:
+def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, str]:
+    """Open search results, read Info panel, and match exact filename."""
+    result_links = page.locator(RESULT_LINK_SELECTOR)
+    try:
+        result_links.first.wait_for(state="attached", timeout=5_000)
+    except Exception:
+        return False, "N/A (no clickable results)"
+
+    hrefs, seen_ids = collect_result_hrefs(page, MAX_RESULT_CHECKS, max_scrolls=8)
+    print(f"Found {len(hrefs)} search results for '{expected_filename}'")
+    target_name = expected_filename.lower()
+
+    for href in hrefs:
+        item_url = urllib.parse.urljoin(PHOTOS_BASE_URL, href)
+        page.goto(item_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+        time.sleep(1.0)
+
+        details_locator = page.get_by_text("Details", exact=True).first
+        info_text = ""
+
+        for _ in range(3):
+            if not details_locator.is_visible():
+                info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
+                if info_btn.count() > 0:
+                    info_btn.click()
+                else:
+                    page.keyboard.press("i")
+
+            try:
+                details_locator.wait_for(state="visible", timeout=2_500)
+            except Exception:
+                time.sleep(INFO_PANEL_WAIT_SECONDS)
+
+            info_text = page.inner_text("body")
+            if details_locator.is_visible() or target_name in info_text.lower():
+                break
+
+        if target_name not in info_text.lower():
+            print("### NO MATCH: non-matching filename")
+            continue
+
+        photo_id_match = re.search(r"/photo/([^/?#]+)", href)
+        photo_id = photo_id_match.group(1) if photo_id_match else href
+        return True, f"{photo_id} (exact filename)"
+
+    if seen_ids:
+        return False, ", ".join(seen_ids)
+
+    return False, "N/A (no matching filename found)"
+
+
+def search_via_ui(page: Page, query: str) -> None:
+    """Submit a search through Google Photos' UI input so it builds the token."""
+    if "/photo/" in page.url or not page.url.startswith(PHOTOS_BASE_URL):
+        page.goto(PHOTOS_BASE_URL, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+
+    search_box = page.locator(
+        "input[role='combobox'][aria-label*='Search' i]"
+    ).filter(visible=True).first
+
+    if search_box.count() == 0:
+        toggle = (
+            page.get_by_role("button", name=re.compile("search", re.I))
+            .filter(visible=True)
+            .first
+        )
+        if toggle.count() > 0:
+            toggle.click()
+
+    search_box.wait_for(state="visible", timeout=10_000)
+    search_box.click()
+    search_box.fill("")
+    search_box.fill(query)
+    search_box.press("Enter")
+
+
+def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
+    """Search Google Photos via the UI and verify the matching media item."""
+    query = build_search_query(file_path.name)
+    search_via_ui(page, query)
+    print(f"Searching Google Photos for: {query}")
+
+    result_links = page.locator(RESULT_LINK_SELECTOR)
+    try:
+        result_links.first.wait_for(state="attached", timeout=10_000)
+    except Exception:
+        return False, "N/A (not found)"
+
+    return verify_item_in_results(page, file_path.name)
+
+
+def print_summary(total_files: int, missing_files: list[tuple[str, str]]) -> None:
     """Print backup verification totals and any missing filenames."""
     print("\n--- Summary ---")
     print(f"Found:   {total_files - len(missing_files)}")
     print(f"Missing: {len(missing_files)}")
     if not missing_files:
         return
-
     print("\nMissing files:")
-    for filename in missing_files:
-        print(f"  - {filename}")
+    for filename, gp_ref in missing_files:
+        print(f"  - {filename} | gp: {gp_ref}")
 
 
 def check_folder(folder_path: str) -> None:
-    """Verify whether media files in ``folder_path`` appear in Google Photos."""
+    """Verify whether media files in folder_path appear in Google Photos."""
     folder = Path(folder_path)
     if not folder.is_dir():
         print(f"Error: '{folder_path}' is not a valid directory.")
@@ -151,17 +279,15 @@ def check_folder(folder_path: str) -> None:
         return
 
     print(f"Found {len(files)} media files to check...\n")
-    missing: list[str] = []
-
+    missing: list[tuple[str, str]] = []
     try:
         with open_photos_tab() as page:
-            for idx, filename in enumerate(files, 1):
-                found = check_media_file(page, filename)
+            for idx, file_path in enumerate(files, 1):
+                found, gp_ref = check_media_file(page, file_path)
                 status = "FOUND" if found else "MISSING"
                 if not found:
-                    missing.append(filename)
-
-                print(f"[{idx}/{len(files)}] {status}: {filename}")
+                    missing.append((file_path.name, gp_ref))
+                print(f"[{idx}/{len(files)}] {status}: {file_path.name} | gp: {gp_ref}")
                 time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
     except BrowserConnectionError as exc:
         print(f"Error: {exc}")
