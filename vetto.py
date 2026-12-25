@@ -163,6 +163,31 @@ def collect_result_hrefs(
     return hrefs, seen_ids
 
 
+def read_photo_info_text(page: Page, target_name: str) -> str:
+    """Open the Info panel if needed and return the page body text."""
+    details = page.get_by_text("Details", exact=True).first
+    info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
+    body_text = ""
+
+    for _ in range(3):
+        if not details.is_visible():
+            if info_btn.count() > 0:
+                info_btn.click()
+            else:
+                page.keyboard.press("i")
+
+        try:
+            details.wait_for(state="visible", timeout=2_500)
+        except Exception:
+            time.sleep(INFO_PANEL_WAIT_SECONDS)
+
+        body_text = page.inner_text("body")
+        if details.is_visible() or target_name in body_text.lower():
+            break
+
+    return body_text
+
+
 def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, str]:
     """Open search results, read Info panel, and match exact filename."""
     result_links = page.locator(RESULT_LINK_SELECTOR)
@@ -180,26 +205,7 @@ def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, st
         page.goto(item_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
         time.sleep(1.0)
 
-        details_locator = page.get_by_text("Details", exact=True).first
-        info_text = ""
-
-        for _ in range(3):
-            if not details_locator.is_visible():
-                info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
-                if info_btn.count() > 0:
-                    info_btn.click()
-                else:
-                    page.keyboard.press("i")
-
-            try:
-                details_locator.wait_for(state="visible", timeout=2_500)
-            except Exception:
-                time.sleep(INFO_PANEL_WAIT_SECONDS)
-
-            info_text = page.inner_text("body")
-            if details_locator.is_visible() or target_name in info_text.lower():
-                break
-
+        info_text = read_photo_info_text(page, target_name)
         if target_name not in info_text.lower():
             print("### NO MATCH: non-matching filename")
             continue
