@@ -240,7 +240,6 @@ def search_via_ui(page: Page, query: str) -> None:
 
     search_box.wait_for(state="visible", timeout=10_000)
     search_box.click()
-    search_box.fill("")
     search_box.fill(query)
     search_box.press("Enter")
 
