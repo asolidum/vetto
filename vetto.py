@@ -27,7 +27,7 @@ INFO_BTN_SELECTOR = (
     "[role='button']:has-text('Info'), button:has-text('Info')"
 )
 MAX_RESULT_CHECKS = 50
-JITTER_RANGE_SECONDS = (1.0, 2.0)
+JITTER_RANGE_SECONDS = (3.0, 6.0)
 MISSING_INDICATORS = ("No results", "Try another search")
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
 CHROME_BINARIES = {
