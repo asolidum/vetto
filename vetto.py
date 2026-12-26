@@ -66,11 +66,15 @@ def build_search_query(filename: str) -> str:
 def block_media(route: Route) -> None:
     """Abort only image/video payloads while letting UI styles and scripts load."""
     request = route.request
-    if request.resource_type in {"stylesheet", "script", "font", "xhr", "fetch", "document"}:
-        route.continue_()
-        return
-
-    should_block = (
+    allowed = request.resource_type in {
+        "stylesheet",
+        "script",
+        "font",
+        "xhr",
+        "fetch",
+        "document",
+    }
+    should_block = not allowed and (
         request.resource_type == "media"
         or "lh3.googleusercontent.com/pw/" in request.url
         or "video-downloads.googleusercontent.com" in request.url
