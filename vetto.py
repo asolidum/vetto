@@ -41,6 +41,12 @@ class BrowserConnectionError(RuntimeError):
     """Raised when Vetto cannot attach to a running Chrome CDP session."""
 
 
+def extract_photo_id(href: str) -> str:
+    """Extract the photo ID from a Google Photos href, falling back to href."""
+    match = PHOTO_ID_RE.search(href)
+    return match.group(1) if match else href
+
+
 def get_chrome_launch_command(
     profile_dir: Path = DEFAULT_PROFILE_DIR, platform: str = sys.platform
 ) -> str:
@@ -141,10 +147,10 @@ def collect_result_hrefs(
             href = result_links.nth(i).get_attribute("href")
             if not href:
                 continue
-            match = re.search(r"/photo/([^/?#]+)", href)
-            photo_id = match.group(1) if match else href
+            photo_id = extract_photo_id(href)
             if photo_id in seen_ids:
                 continue
+            print(f"Adding new photo_id: {photo_id}")
             seen_ids.add(photo_id)
             hrefs.append(href)
             if len(hrefs) >= max_checks:
@@ -210,9 +216,7 @@ def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, st
             print("### NO MATCH: non-matching filename")
             continue
 
-        photo_id_match = re.search(r"/photo/([^/?#]+)", href)
-        photo_id = photo_id_match.group(1) if photo_id_match else href
-        return True, f"{photo_id} (exact filename)"
+        return True, f"{extract_photo_id(href)} (exact filename)"
 
     if seen_ids:
         return False, ", ".join(seen_ids)
