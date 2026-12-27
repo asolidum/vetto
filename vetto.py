@@ -26,10 +26,30 @@ INFO_BTN_SELECTOR = (
     "[aria-label='Info'], [aria-label*='Open info'], "
     "[role='button']:has-text('Info'), button:has-text('Info')"
 )
-MAX_RESULT_CHECKS = 50
-JITTER_RANGE_SECONDS = (3.0, 6.0)
+JITTER_RANGE_SECONDS = (6.0, 10.0)
+SCROLL_WAIT_TIMEOUT = 5_500
 MISSING_INDICATORS = ("No results", "Try another search")
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
+PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
+SCROLL_RESULTS_JS = """() => {
+    const beforeY = window.scrollY;
+    window.scrollBy(0, Math.round(window.innerHeight * 1.8));
+    if (window.scrollY !== beforeY) return true;
+
+    const containers = Array.from(document.querySelectorAll("div, main, section"))
+        .filter((el) => el.scrollHeight > el.clientHeight + 250)
+        .sort((a, b) => b.scrollHeight - a.scrollHeight);
+
+    for (const el of containers) {
+        const prev = el.scrollTop;
+        el.scrollTop = Math.min(
+            el.scrollHeight,
+            el.scrollTop + Math.round(el.clientHeight * 1.8)
+        );
+        if (el.scrollTop !== prev) return true;
+    }
+    return false;
+}"""
 CHROME_BINARIES = {
     "win32": '& "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"',
     "darwin": "/Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome",
@@ -134,20 +154,21 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
         finally:
             page.close()
 
-
+  
 def collect_result_hrefs(
-    page: Page, max_checks: int, max_scrolls: int = 8
+    page: Page, max_scrolls: int = 12
 ) -> tuple[list[str], set[str]]:
     """Scroll and collect deduplicated photo result hrefs and photo IDs."""
     result_links = page.locator(RESULT_LINK_SELECTOR)
+    
     seen_ids: set[str] = set()
     hrefs: list[str] = []
-    stale_rounds = 0
 
-    for _ in range(max_scrolls + 1):
+    for round_idx in range(max_scrolls + 1):
         before_count = len(seen_ids)
-        count = result_links.count()
-        for i in range(count):
+        raw_count = result_links.count()
+
+        for i in range(raw_count):
             href = result_links.nth(i).get_attribute("href")
             if not href:
                 continue
@@ -157,18 +178,25 @@ def collect_result_hrefs(
             print(f"Adding new photo_id: {photo_id}")
             seen_ids.add(photo_id)
             hrefs.append(href)
-            if len(hrefs) >= max_checks:
-                return hrefs, seen_ids
 
-        if len(seen_ids) == before_count:
-            stale_rounds += 1
-            if stale_rounds >= 2:
-                break
-        else:
-            stale_rounds = 0
+        print(f"[scroll {round_idx}] raw_links={raw_count} unique_ids={len(seen_ids)}")
 
-        page.evaluate("window.scrollBy(0, Math.round(window.innerHeight * 1.5))")
-        page.wait_for_timeout(1_200)
+        if round_idx >= 1 and len(seen_ids) == before_count:
+            break
+
+        moved = page.evaluate(SCROLL_RESULTS_JS)
+        if not moved:
+            break
+
+        try:
+            page.wait_for_function(
+                """({ selector, prevCount }) =>
+                    document.querySelectorAll(selector).length > prevCount""",
+                arg={"selector": RESULT_LINK_SELECTOR, "prevCount": raw_count},
+                timeout=SCROLL_WAIT_TIMEOUT,
+            )
+        except Exception:
+            pass
 
     return hrefs, seen_ids
 
@@ -206,7 +234,7 @@ def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, st
     except Exception:
         return False, "N/A (no clickable results)"
 
-    hrefs, seen_ids = collect_result_hrefs(page, MAX_RESULT_CHECKS, max_scrolls=8)
+    hrefs, seen_ids = collect_result_hrefs(page, max_scrolls=12)
     print(f"Found {len(hrefs)} search results for '{expected_filename}'")
     target_name = expected_filename.lower()
 
