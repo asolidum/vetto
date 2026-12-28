@@ -241,7 +241,7 @@ def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, st
     for href in hrefs:
         item_url = urllib.parse.urljoin(PHOTOS_BASE_URL, href)
         page.goto(item_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
-        time.sleep(1.0)
+        time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
 
         info_text = read_photo_info_text(page, target_name)
         if target_name not in info_text.lower():
