@@ -157,24 +157,38 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
         finally:
             page.close()
 
-  
+
 def collect_result_hrefs(
-    page: Page, max_scrolls: int = 12
+    page: Page, stale_ids: set[str] | None = None, max_scrolls: int = 12
 ) -> tuple[list[str], set[str]]:
-    """Scroll and collect deduplicated photo result hrefs and photo IDs."""
-    result_links = page.locator(RESULT_LINK_SELECTOR)
-    
+    """Scroll and collect deduplicated photo result hrefs on the active /search/ page."""
+    stale_ids = stale_ids or set()
     seen_ids: set[str] = set()
     hrefs: list[str] = []
 
     for round_idx in range(max_scrolls + 1):
         before_count = len(seen_ids)
-        raw_count = result_links.count()
 
-        for i in range(raw_count):
-            href = result_links.nth(i).get_attribute("href")
-            if not href:
-                continue
+        link_info = page.locator(RESULT_LINK_SELECTOR).evaluate_all(
+            """els => els.map(el => {
+                const rect = el.getBoundingClientRect();
+                return {
+                    href: el.getAttribute('href'),
+                    visible: rect.width > 0 && rect.height > 0,
+                };
+            }).filter(item => Boolean(item.href))"""
+        )
+
+        visible_hrefs = [item["href"] for item in link_info if item["visible"]]
+        candidate_hrefs = visible_hrefs or [item["href"] for item in link_info]
+
+        # Only filter stale_ids if there are non-stale results available.
+        non_stale_hrefs = [
+            h for h in candidate_hrefs if extract_photo_id(h) not in stale_ids
+        ]
+        selected_hrefs = non_stale_hrefs if non_stale_hrefs else candidate_hrefs
+
+        for href in selected_hrefs:
             photo_id = extract_photo_id(href)
             if photo_id in seen_ids:
                 continue
@@ -182,7 +196,10 @@ def collect_result_hrefs(
             seen_ids.add(photo_id)
             hrefs.append(href)
 
-        print(f"[scroll {round_idx}] raw_links={raw_count} unique_ids={len(seen_ids)}")
+        print(
+            f"[scroll {round_idx}] total_links={len(link_info)} "
+            f"visible_links={len(visible_hrefs)} unique_ids={len(seen_ids)}"
+        )
 
         if round_idx >= 1 and len(seen_ids) == before_count:
             break
@@ -195,7 +212,7 @@ def collect_result_hrefs(
             page.wait_for_function(
                 """({ selector, prevCount }) =>
                     document.querySelectorAll(selector).length > prevCount""",
-                arg={"selector": RESULT_LINK_SELECTOR, "prevCount": raw_count},
+                arg={"selector": RESULT_LINK_SELECTOR, "prevCount": len(link_info)},
                 timeout=SCROLL_WAIT_TIMEOUT,
             )
         except Exception:
@@ -267,15 +284,19 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
     return body_text
 
 
-def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, str]:
-    """Open search results, read Info panel, and match exact filename."""
+def verify_item_in_results(
+    page: Page, expected_filename: str, stale_ids: set[str] | None = None
+) -> tuple[bool, str]:
+    """Open search results, read Info panel, and match exact full filename."""
     result_links = page.locator(RESULT_LINK_SELECTOR)
     try:
         result_links.first.wait_for(state="attached", timeout=5_000)
     except Exception:
         return False, "N/A (no clickable results)"
 
-    hrefs, seen_ids = collect_result_hrefs(page, max_scrolls=12)
+    hrefs, seen_ids = collect_result_hrefs(
+        page, stale_ids=stale_ids, max_scrolls=12
+    )
     print(f"Found {len(hrefs)} search results for '{expected_filename}'")
     target_name = expected_filename.lower()
 
@@ -299,9 +320,13 @@ def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, st
     return False, "N/A (no matching filename found)"
 
 
-def search_via_ui(page: Page, query: str) -> None:
-    """Submit a search through Google Photos' UI input so it builds the token."""
-    if "/photo/" in page.url or not page.url.startswith(PHOTOS_BASE_URL):
+def search_via_ui(page: Page, query: str) -> set[str]:
+    """Reset to home if needed, submit search via UI, and wait for a new /search/ URL."""
+    if (
+        "/photo/" in page.url
+        or "/search/" in page.url
+        or not page.url.startswith(PHOTOS_BASE_URL)
+    ):
         page.goto(PHOTOS_BASE_URL, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
 
     search_box = page.locator(
@@ -318,10 +343,26 @@ def search_via_ui(page: Page, query: str) -> None:
             toggle.click()
 
     search_box.wait_for(state="visible", timeout=10_000)
+
+    # Snapshot IDs on the clean home timeline so we don't scrape them.
+    stale_ids = {
+        extract_photo_id(href)
+        for href in page.locator(RESULT_LINK_SELECTOR).evaluate_all(
+            "els => els.map(el => el.getAttribute('href')).filter(Boolean)"
+        )
+    }
+
+    prev_url = page.url
     search_box.click()
     search_box.fill(query)
     search_box.press("Enter")
 
+    # Wait until the SPA actually navigates to a new /search/ results URL.
+    page.wait_for_url(
+        lambda url: "/search/" in url and url != prev_url,
+        timeout=PAGE_TIMEOUT_MS,
+    )
+    return stale_ids
 
 
 def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
