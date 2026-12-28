@@ -204,6 +204,41 @@ def collect_result_hrefs(
     return hrefs, seen_ids
 
 
+def _search_and_verify(
+    page: Page, query: str, expected_filename: str
+) -> tuple[bool, str]:
+    """Search Google Photos for query and verify strictly against expected_filename."""
+    stale_ids = search_via_ui(page, query)
+    print(f"Searching Google Photos for: {query}")
+
+    # Prefer waiting for a fresh (non-stale) visible link so we skip home-feed transitions.
+    try:
+        page.wait_for_function(
+            """({ selector, staleIds }) => {
+                const links = Array.from(document.querySelectorAll(selector));
+                return links.some((el) => {
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) return false;
+                    const href = el.getAttribute("href") || "";
+                    const match = href.match(/\\/photo\\/([^/?#]+)/);
+                    return match && !staleIds.includes(match[1]);
+                });
+            }""",
+            arg={"selector": RESULT_LINK_SELECTOR, "staleIds": list(stale_ids)},
+            timeout=6_000,
+        )
+    except Exception:
+        # Fallback: the real match may already be in stale_ids or inside a 0x0 anchor.
+        try:
+            page.locator(RESULT_LINK_SELECTOR).first.wait_for(
+                state="attached", timeout=4_000
+            )
+        except Exception:
+            return False, "N/A (not found)"
+
+    return verify_item_in_results(page, expected_filename, stale_ids=stale_ids)
+
+
 def read_photo_info_text(page: Page, target_name: str) -> str:
     """Open the Info panel if needed and return the page body text."""
     details = page.get_by_text("Details", exact=True).first
@@ -288,19 +323,20 @@ def search_via_ui(page: Page, query: str) -> None:
     search_box.press("Enter")
 
 
+
 def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
-    """Search Google Photos via the UI and verify the matching media item."""
-    query = build_search_query(file_path.name)
-    search_via_ui(page, query)
-    print(f"Searching Google Photos for: {query}")
+    """Search by full filename, falling back to stem, while verifying the full filename."""
+    full_query = build_search_query(file_path.name)
+    found, gp_ref = _search_and_verify(page, full_query, file_path.name)
+    if found:
+        return found, gp_ref
 
-    result_links = page.locator(RESULT_LINK_SELECTOR)
-    try:
-        result_links.first.wait_for(state="attached", timeout=10_000)
-    except Exception:
-        return False, "N/A (not found)"
+    stem_query = build_search_query(file_path.stem)
+    if stem_query != full_query:
+        print(f"No match for full filename; retrying with stem: {stem_query}")
+        return _search_and_verify(page, stem_query, file_path.name)
 
-    return verify_item_in_results(page, file_path.name)
+    return found, gp_ref
 
 
 def print_summary(total_files: int, missing_files: list[tuple[str, str]]) -> None:
