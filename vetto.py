@@ -20,14 +20,14 @@ MEDIA_EXTENSIONS = frozenset(
 CDP_URL = "http://127.0.0.1:9222"
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent / "chrome-cdp-profile"
 PHOTOS_BASE_URL = "https://photos.google.com/"
-PAGE_TIMEOUT_MS = 15_000
+PAGE_TIMEOUT_MS = 60_000
 INFO_PANEL_WAIT_SECONDS = 0.8
 INFO_BTN_SELECTOR = (
     "[aria-label='Info'], [aria-label*='Open info'], "
     "[role='button']:has-text('Info'), button:has-text('Info')"
 )
-JITTER_RANGE_SECONDS = (6.0, 10.0)
-SCROLL_WAIT_TIMEOUT = 5_500
+JITTER_RANGE_SECONDS = (10.0, 20.0)
+SCROLL_WAIT_TIMEOUT = 2_500
 MISSING_INDICATORS = ("No results", "Try another search")
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
 PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
