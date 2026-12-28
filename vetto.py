@@ -31,6 +31,9 @@ SCROLL_WAIT_TIMEOUT = 5_500
 MISSING_INDICATORS = ("No results", "Try another search")
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
 PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
+ANY_FILENAME_RE = re.compile(
+    r"[^\s/\\]+\.(?:jpe?g|png|heic|webp|gif|mp4|mov)", re.IGNORECASE
+)
 SCROLL_RESULTS_JS = """() => {
     const beforeY = window.scrollY;
     window.scrollBy(0, Math.round(window.innerHeight * 1.8));
@@ -220,7 +223,10 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
             time.sleep(INFO_PANEL_WAIT_SECONDS)
 
         body_text = page.inner_text("body")
-        if details.is_visible() or target_name in body_text.lower():
+        lower_text = body_text.lower()
+        if target_name in lower_text or (
+            details.is_visible() and ANY_FILENAME_RE.search(body_text)
+        ):
             break
 
     return body_text
@@ -245,7 +251,9 @@ def verify_item_in_results(page: Page, expected_filename: str) -> tuple[bool, st
 
         info_text = read_photo_info_text(page, target_name)
         if target_name not in info_text.lower():
-            print("### NO MATCH: non-matching filename")
+            found_names = ANY_FILENAME_RE.findall(info_text)
+            detail = ", ".join(dict.fromkeys(found_names)) or "no filename visible"
+            print(f"### NO MATCH ({extract_photo_id(href)}): saw [{detail}]")
             continue
 
         return True, f"{extract_photo_id(href)} (exact filename)"
