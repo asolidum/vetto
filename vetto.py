@@ -257,12 +257,12 @@ def _search_and_verify(
 
 
 def read_photo_info_text(page: Page, target_name: str) -> str:
-    """Open the Info panel if needed and return the page body text."""
+    """Open the Info panel if needed and wait until filename metadata is readable."""
     details = page.get_by_text("Details", exact=True).first
     info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
     body_text = ""
 
-    for _ in range(3):
+    for _ in range(4):
         if not details.is_visible():
             if info_btn.count() > 0:
                 info_btn.click()
@@ -272,8 +272,9 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
         try:
             details.wait_for(state="visible", timeout=2_500)
         except Exception:
-            time.sleep(INFO_PANEL_WAIT_SECONDS)
+            pass
 
+        time.sleep(INFO_PANEL_WAIT_SECONDS)
         body_text = page.inner_text("body")
         lower_text = body_text.lower()
         if target_name in lower_text or (
