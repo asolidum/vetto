@@ -258,12 +258,13 @@ def _search_and_verify(
 def read_photo_info_text(page: Page, target_name: str) -> str:
     """Open the Info panel if needed and wait until filename metadata is readable."""
 
-    details = page.get_by_text("Details", exact=True).first
+    # Filter to visible nodes so hidden/stale "Details" divs don't hijack .first.
+    details = page.get_by_text("Details", exact=True).filter(visible=True).first
     info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
     body_text = ""
 
     for _ in range(4):
-        if not details.is_visible():
+        if details.count() == 0:
             if info_btn.count() > 0:
                 info_btn.click()
             else:
@@ -276,7 +277,7 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
         body_text = page.inner_text("body")
         lower_text = body_text.lower()
         if target_name in lower_text or (
-            details.is_visible() and ANY_FILENAME_RE.search(body_text)
+            details.count() > 0 and ANY_FILENAME_RE.search(body_text)
         ):
             break
 
