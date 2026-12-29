@@ -7,12 +7,12 @@ import sys
 import time
 import urllib.parse
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from playwright.sync_api import Page, Route
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page, Route, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 MEDIA_EXTENSIONS = frozenset(
     {".jpg", ".jpeg", ".png", ".heic", ".webp", ".gif", ".mp4", ".mov"}
@@ -128,7 +128,6 @@ def is_missing_in_results(body_text: str) -> bool:
 @contextmanager
 def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
     """Attach to an existing Chrome CDP session and yield a media-blocked tab."""
-    from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
     with sync_playwright() as playwright:
         try:
@@ -162,6 +161,7 @@ def collect_result_hrefs(
     page: Page, stale_ids: set[str] | None = None, max_scrolls: int = 12
 ) -> tuple[list[str], set[str]]:
     """Scroll and collect deduplicated photo result hrefs on the active /search/ page."""
+
     stale_ids = stale_ids or set()
     seen_ids: set[str] = set()
     hrefs: list[str] = []
@@ -208,15 +208,13 @@ def collect_result_hrefs(
         if not moved:
             break
 
-        try:
+        with suppress(PlaywrightTimeoutError):
             page.wait_for_function(
                 """({ selector, prevCount }) =>
                     document.querySelectorAll(selector).length > prevCount""",
                 arg={"selector": RESULT_LINK_SELECTOR, "prevCount": len(link_info)},
                 timeout=SCROLL_WAIT_TIMEOUT,
             )
-        except Exception:
-            pass
 
     return hrefs, seen_ids
 
@@ -225,6 +223,7 @@ def _search_and_verify(
     page: Page, query: str, expected_filename: str
 ) -> tuple[bool, str]:
     """Search Google Photos for query and verify strictly against expected_filename."""
+
     stale_ids = search_via_ui(page, query)
     print(f"Searching Google Photos for: {query}")
 
@@ -244,13 +243,13 @@ def _search_and_verify(
             arg={"selector": RESULT_LINK_SELECTOR, "staleIds": list(stale_ids)},
             timeout=6_000,
         )
-    except Exception:
+    except PlaywrightTimeoutError:
         # Fallback: the real match may already be in stale_ids or inside a 0x0 anchor.
         try:
             page.locator(RESULT_LINK_SELECTOR).first.wait_for(
                 state="attached", timeout=4_000
             )
-        except Exception:
+        except PlaywrightTimeoutError:
             return False, "N/A (not found)"
 
     return verify_item_in_results(page, expected_filename, stale_ids=stale_ids)
@@ -258,6 +257,7 @@ def _search_and_verify(
 
 def read_photo_info_text(page: Page, target_name: str) -> str:
     """Open the Info panel if needed and wait until filename metadata is readable."""
+
     details = page.get_by_text("Details", exact=True).first
     info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
     body_text = ""
@@ -269,10 +269,8 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
             else:
                 page.keyboard.press("i")
 
-        try:
+        with suppress(PlaywrightTimeoutError):
             details.wait_for(state="visible", timeout=2_500)
-        except Exception:
-            pass
 
         time.sleep(INFO_PANEL_WAIT_SECONDS)
         body_text = page.inner_text("body")
@@ -289,10 +287,11 @@ def verify_item_in_results(
     page: Page, expected_filename: str, stale_ids: set[str] | None = None
 ) -> tuple[bool, str]:
     """Open search results, read Info panel, and match exact full filename."""
+
     result_links = page.locator(RESULT_LINK_SELECTOR)
     try:
         result_links.first.wait_for(state="attached", timeout=5_000)
-    except Exception:
+    except PlaywrightTimeoutError:
         return False, "N/A (no clickable results)"
 
     hrefs, seen_ids = collect_result_hrefs(
