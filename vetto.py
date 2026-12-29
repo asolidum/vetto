@@ -336,7 +336,7 @@ def search_via_ui(page: Page, query: str) -> set[str]:
 
     if search_box.count() == 0:
         toggle = (
-            page.get_by_role("button", name=re.compile("search", re.I))
+            page.get_by_role("button", name=re.compile("search", re.IGNORECASE))
             .filter(visible=True)
             .first
         )
