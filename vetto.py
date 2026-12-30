@@ -28,7 +28,6 @@ INFO_BTN_SELECTOR = (
 )
 JITTER_RANGE_SECONDS = (10.0, 20.0)
 SCROLL_WAIT_TIMEOUT = 2_500
-MISSING_INDICATORS = ("No results", "Try another search")
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
 PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
 ANY_FILENAME_RE = re.compile(
@@ -113,11 +112,6 @@ def collect_media_files(folder: Path) -> list[Path]:
         ),
         key=lambda p: p.name,
     )
-
-
-def is_missing_in_results(body_text: str) -> bool:
-    """Return True when the Google Photos search page indicates no matches."""
-    return any(indicator in body_text for indicator in MISSING_INDICATORS)
 
 
 @contextmanager
