@@ -98,13 +98,18 @@ def extract_photo_id(href: str) -> str:
 
 
 def get_chrome_launch_command(
-    profile_dir: Path = DEFAULT_PROFILE_DIR, platform: str = sys.platform
+    profile_dir: Path = DEFAULT_PROFILE_DIR,
+    platform: str = sys.platform,
+    cdp_url: str = CDP_URL,
 ) -> str:
     """Return the OS-appropriate command to start Chrome with CDP enabled."""
+    parsed = urllib.parse.urlparse(cdp_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 9222
     chrome_cmd = CHROME_BINARIES.get(platform, DEFAULT_CHROME_BINARY)
     return (
-        f"{chrome_cmd} --remote-debugging-port=9222 "
-        f'--remote-debugging-address=127.0.0.1 --user-data-dir="{profile_dir}" --no-first-run'
+        f"{chrome_cmd} --remote-debugging-port={port} "
+        f'--remote-debugging-address={host} --user-data-dir="{profile_dir}" --no-first-run'
     )
 
 
@@ -147,7 +152,7 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
                 raise BrowserConnectionError(
                     f"Could not connect to Chrome at {cdp_url}. "
                     "Make sure Chrome is running with remote debugging enabled:\n"
-                    f"  {get_chrome_launch_command()}"
+                    f"  {get_chrome_launch_command(cdp_url=cdp_url)}"
                 ) from exc
             raise BrowserConnectionError(
                 f"Failed to connect to Chrome at {cdp_url}: {exc}"
