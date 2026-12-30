@@ -81,11 +81,6 @@ def get_chrome_launch_command(
     )
 
 
-def build_search_query(filename: str) -> str:
-    """Preserve literal filename tokens (including '_' and '.') for Google Photos search."""
-    return filename.strip()
-
-
 def block_media(route: Route) -> None:
     """Abort only image/video payloads while letting UI styles and scripts load."""
     request = route.request
@@ -368,12 +363,12 @@ def search_via_ui(page: Page, query: str) -> set[str]:
 
 def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
     """Search by full filename, falling back to stem, while verifying the full filename."""
-    full_query = build_search_query(file_path.name)
     found, gp_ref = _search_and_verify(page, full_query, file_path.name)
+    full_query = file_path.name.strip()
     if found:
         return found, gp_ref
 
-    stem_query = build_search_query(file_path.stem)
+    stem_query = file_path.stem.strip()
     if stem_query != full_query:
         print(f"No match for full filename; retrying with stem: {stem_query}")
         return _search_and_verify(page, stem_query, file_path.name)
@@ -423,19 +418,14 @@ def check_folder(folder_path: str) -> None:
     print_summary(len(files), missing)
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments for Vetto."""
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Verify whether local media files are backed up to Google Photos."
     )
     parser.add_argument(
         "folder", help="Path to the local folder containing media files."
     )
-    return parser.parse_args(argv)
-
-
-def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
+    args = parser.parse_args(argv)
     check_folder(args.folder)
 
 
