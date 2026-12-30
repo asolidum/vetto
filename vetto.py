@@ -139,17 +139,15 @@ def collect_media_files(folder: Path) -> list[Path]:
 @contextmanager
 def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
     """Attach to an existing Chrome CDP session and yield a media-blocked tab."""
-
     with sync_playwright() as playwright:
         try:
             browser = playwright.chromium.connect_over_cdp(cdp_url)
         except PlaywrightError as exc:
             if "econnrefused" in str(exc).lower():
-                launch_cmd = get_chrome_launch_command()
                 raise BrowserConnectionError(
                     f"Could not connect to Chrome at {cdp_url}. "
                     "Make sure Chrome is running with remote debugging enabled:\n"
-                    f"  {launch_cmd}"
+                    f"  {get_chrome_launch_command()}"
                 ) from exc
             raise BrowserConnectionError(
                 f"Failed to connect to Chrome at {cdp_url}: {exc}"
@@ -239,10 +237,10 @@ def search_and_verify(
 
     return verify_results(page, expected_filename, stale_ids)
 
-def read_photo_info_text(page: Page, target_name: str) -> str:
-    """Open the Info panel if needed and wait until filename metadata is readable."""
 
-    # Filter to visible nodes so hidden/stale "Details" divs don't hijack .first.
+def read_photo_info_text(page: Page, target_name: str) -> str:
+    """Ensure the Info panel is open and return body text once metadata is readable."""
+    # Filter to visible nodes so hidden "Details" divs don't hijack .first.
     details = page.get_by_text("Details", exact=True).filter(visible=True).first
     info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
     body_text = ""
@@ -259,11 +257,10 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
 
         time.sleep(INFO_PANEL_WAIT_SECONDS)
         body_text = page.inner_text("body")
-        lower_text = body_text.lower()
-        if target_name in lower_text or (
-            details.count() > 0 and ANY_FILENAME_RE.search(body_text)
-        ):
-            break
+        has_target = target_name in body_text.lower()
+        has_any_filename = details.count() > 0 and ANY_FILENAME_RE.search(body_text)
+        if has_target or has_any_filename:
+            return body_text
 
     return body_text
 
@@ -295,12 +292,9 @@ def verify_results(
 
 
 def search_via_ui(page: Page, query: str) -> set[str]:
-    """Reset to home if needed, submit search via UI, and wait for a new /search/ URL."""
-    if (
-        "/photo/" in page.url
-        or "/search/" in page.url
-        or not page.url.startswith(PHOTOS_BASE_URL)
-    ):
+    """Reset to home if needed, submit search via UI, and wait for /search/ URL."""
+    on_subpage = "/photo/" in page.url or "/search/" in page.url
+    if on_subpage or not page.url.startswith(PHOTOS_BASE_URL):
         page.goto(PHOTOS_BASE_URL, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
 
     search_box = page.locator(SEARCH_INPUT_SELECTOR).filter(visible=True).first
@@ -315,7 +309,7 @@ def search_via_ui(page: Page, query: str) -> set[str]:
 
     search_box.wait_for(state="visible", timeout=10_000)
 
-    # Snapshot IDs on the clean home timeline so we don't scrape them.
+    # Snapshot home-timeline IDs so we can skip stale links during SPA transition.
     stale_ids = {
         extract_photo_id(href)
         for href in page.locator(RESULT_LINK_SELECTOR).evaluate_all(
@@ -328,7 +322,6 @@ def search_via_ui(page: Page, query: str) -> set[str]:
     search_box.fill(query)
     search_box.press("Enter")
 
-    # Wait until the SPA actually navigates to a new /search/ results URL.
     page.wait_for_url(
         lambda url: "/search/" in url and url != prev_url,
         timeout=PAGE_TIMEOUT_MS,
