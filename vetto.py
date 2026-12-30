@@ -221,32 +221,36 @@ def collect_result_hrefs(
     return hrefs, seen_ids
 
 
-def _search_and_verify(
-    page: Page, query: str, expected_filename: str
-) -> tuple[bool, str]:
-    """Search Google Photos for query and verify strictly against expected_filename."""
-
-    stale_ids = search_via_ui(page, query)
-    print(f"Searching Google Photos for: {query}")
-
-    # Prefer waiting for a fresh (non-stale) visible link so we skip home-feed transitions.
+def wait_for_search_results(page: Page, stale_ids: set[str]) -> bool:
+    """Wait for a fresh visible result link, falling back to any attached link."""
     try:
         page.wait_for_function(
             HAS_FRESH_LINK_JS,
             arg={"selector": RESULT_LINK_SELECTOR, "staleIds": list(stale_ids)},
             timeout=6_000,
         )
+        return True
     except PlaywrightTimeoutError:
-        # Fallback: the real match may already be in stale_ids or inside a 0x0 anchor.
         try:
             page.locator(RESULT_LINK_SELECTOR).first.wait_for(
                 state="attached", timeout=4_000
             )
+            return True
         except PlaywrightTimeoutError:
-            return False, "N/A (not found)"
+            return False
 
-    return verify_item_in_results(page, expected_filename, stale_ids=stale_ids)
 
+def search_and_verify(
+    page: Page, query: str, expected_filename: str
+) -> tuple[bool, str]:
+    """Run a UI search for query and verify results strictly against filename."""
+    stale_ids = search_via_ui(page, query)
+    print(f"Searching Google Photos for: {query}")
+
+    if not wait_for_search_results(page, stale_ids):
+        return False, "N/A (not found)"
+
+    return verify_results(page, expected_filename, stale_ids)
 
 def read_photo_info_text(page: Page, target_name: str) -> str:
     """Open the Info panel if needed and wait until filename metadata is readable."""
@@ -357,16 +361,16 @@ def search_via_ui(page: Page, query: str) -> set[str]:
 
 
 def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
-    """Search by full filename, falling back to stem, while verifying the full filename."""
-    found, gp_ref = _search_and_verify(page, full_query, file_path.name)
+    """Search by full filename, falling back to stem, matching exact full name."""
     full_query = file_path.name.strip()
+    found, gp_ref = search_and_verify(page, full_query, file_path.name)
     if found:
         return found, gp_ref
 
     stem_query = file_path.stem.strip()
     if stem_query != full_query:
         print(f"No match for full filename; retrying with stem: {stem_query}")
-        return _search_and_verify(page, stem_query, file_path.name)
+        return search_and_verify(page, stem_query, file_path.name)
 
     return found, gp_ref
 
