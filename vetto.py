@@ -20,19 +20,47 @@ MEDIA_EXTENSIONS = frozenset(
 CDP_URL = "http://127.0.0.1:9222"
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent / "chrome-cdp-profile"
 PHOTOS_BASE_URL = "https://photos.google.com/"
+ALLOWED_RESOURCE_TYPES = frozenset(
+    {"stylesheet", "script", "font", "xhr", "fetch", "document"}
+)
+BLOCKED_URL_SUBSTRINGS = (
+    "lh3.googleusercontent.com/pw/",
+    "video-downloads.googleusercontent.com",
+)
 PAGE_TIMEOUT_MS = 60_000
 INFO_PANEL_WAIT_SECONDS = 0.8
 INFO_BTN_SELECTOR = (
     "[aria-label='Info'], [aria-label*='Open info'], "
     "[role='button']:has-text('Info'), button:has-text('Info')"
 )
+SEARCH_INPUT_SELECTOR = "input[role='combobox'][aria-label*='Search' i]"
 JITTER_RANGE_SECONDS = (10.0, 20.0)
-SCROLL_WAIT_TIMEOUT = 2_500
+SCROLL_WAIT_TIMEOUT_MS = 2_500
+MAX_SCROLLS = 12
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
 PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
 ANY_FILENAME_RE = re.compile(
     r"[^\s/\\]+\.(?:jpe?g|png|heic|webp|gif|mp4|mov)", re.IGNORECASE
 )
+EXTRACT_LINKS_JS = """els => els.map(el => {
+    const rect = el.getBoundingClientRect();
+    return {
+        href: el.getAttribute("href"),
+        visible: rect.width > 0 && rect.height > 0,
+    };
+}).filter(item => Boolean(item.href))"""
+HAS_FRESH_LINK_JS = r"""({ selector, staleIds }) => {
+    const links = Array.from(document.querySelectorAll(selector));
+    return links.some((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        const href = el.getAttribute("href") || "";
+        const match = href.match(/\/photo\/([^/?#]+)/);
+        return Boolean(match && !staleIds.includes(match[1]));
+    });
+}"""
+COUNT_LINKS_GREATER_JS = """({ selector, prevCount }) =>
+    document.querySelectorAll(selector).length > prevCount"""
 SCROLL_RESULTS_JS = """() => {
     const beforeY = window.scrollY;
     window.scrollBy(0, Math.round(window.innerHeight * 1.8));
@@ -81,22 +109,16 @@ def get_chrome_launch_command(
 
 
 def block_media(route: Route) -> None:
-    """Abort only image/video payloads while letting UI styles and scripts load."""
+    """Abort image/video payloads while letting UI styles and scripts load."""
     request = route.request
-    allowed = request.resource_type in {
-        "stylesheet",
-        "script",
-        "font",
-        "xhr",
-        "fetch",
-        "document",
-    }
-    should_block = not allowed and (
-        request.resource_type == "media"
-        or "lh3.googleusercontent.com/pw/" in request.url
-        or "video-downloads.googleusercontent.com" in request.url
+    if request.resource_type in ALLOWED_RESOURCE_TYPES:
+        route.continue_()
+        return
+
+    is_blocked = request.resource_type == "media" or any(
+        host in request.url for host in BLOCKED_URL_SUBSTRINGS
     )
-    if should_block:
+    if is_blocked:
         route.abort()
     else:
         route.continue_()
@@ -147,26 +169,18 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
 
 
 def collect_result_hrefs(
-    page: Page, stale_ids: set[str] | None = None, max_scrolls: int = 12
 ) -> tuple[list[str], set[str]]:
     """Scroll and collect deduplicated photo result hrefs on the active /search/ page."""
 
     stale_ids = stale_ids or set()
     seen_ids: set[str] = set()
     hrefs: list[str] = []
+    page: Page, stale_ids: set[str], max_scrolls: int = MAX_SCROLLS
 
     for round_idx in range(max_scrolls + 1):
         before_count = len(seen_ids)
 
-        link_info = page.locator(RESULT_LINK_SELECTOR).evaluate_all(
-            """els => els.map(el => {
-                const rect = el.getBoundingClientRect();
-                return {
-                    href: el.getAttribute('href'),
-                    visible: rect.width > 0 && rect.height > 0,
-                };
-            }).filter(item => Boolean(item.href))"""
-        )
+        link_info = page.locator(RESULT_LINK_SELECTOR).evaluate_all(EXTRACT_LINKS_JS)
 
         visible_hrefs = [item["href"] for item in link_info if item["visible"]]
         candidate_hrefs = visible_hrefs or [item["href"] for item in link_info]
@@ -199,10 +213,9 @@ def collect_result_hrefs(
 
         with suppress(PlaywrightTimeoutError):
             page.wait_for_function(
-                """({ selector, prevCount }) =>
-                    document.querySelectorAll(selector).length > prevCount""",
+                COUNT_LINKS_GREATER_JS,
                 arg={"selector": RESULT_LINK_SELECTOR, "prevCount": len(link_info)},
-                timeout=SCROLL_WAIT_TIMEOUT,
+                timeout=SCROLL_WAIT_TIMEOUT_MS,
             )
 
     return hrefs, seen_ids
@@ -219,16 +232,7 @@ def _search_and_verify(
     # Prefer waiting for a fresh (non-stale) visible link so we skip home-feed transitions.
     try:
         page.wait_for_function(
-            """({ selector, staleIds }) => {
-                const links = Array.from(document.querySelectorAll(selector));
-                return links.some((el) => {
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width <= 0 || rect.height <= 0) return false;
-                    const href = el.getAttribute("href") || "";
-                    const match = href.match(/\\/photo\\/([^/?#]+)/);
-                    return match && !staleIds.includes(match[1]);
-                });
-            }""",
+            HAS_FRESH_LINK_JS,
             arg={"selector": RESULT_LINK_SELECTOR, "staleIds": list(stale_ids)},
             timeout=6_000,
         )
@@ -319,10 +323,7 @@ def search_via_ui(page: Page, query: str) -> set[str]:
     ):
         page.goto(PHOTOS_BASE_URL, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
 
-    search_box = page.locator(
-        "input[role='combobox'][aria-label*='Search' i]"
-    ).filter(visible=True).first
-
+    search_box = page.locator(SEARCH_INPUT_SELECTOR).filter(visible=True).first
     if search_box.count() == 0:
         toggle = (
             page.get_by_role("button", name=re.compile("search", re.IGNORECASE))
