@@ -169,46 +169,33 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
 
 
 def collect_result_hrefs(
-) -> tuple[list[str], set[str]]:
-    """Scroll and collect deduplicated photo result hrefs on the active /search/ page."""
-
-    stale_ids = stale_ids or set()
-    seen_ids: set[str] = set()
-    hrefs: list[str] = []
     page: Page, stale_ids: set[str], max_scrolls: int = MAX_SCROLLS
+) -> dict[str, str]:
+    """Scroll and collect ordered photo_id -> href mappings from the /search/ page."""
+    results: dict[str, str] = {}
 
     for round_idx in range(max_scrolls + 1):
-        before_count = len(seen_ids)
-
+        before_count = len(results)
         link_info = page.locator(RESULT_LINK_SELECTOR).evaluate_all(EXTRACT_LINKS_JS)
 
         visible_hrefs = [item["href"] for item in link_info if item["visible"]]
-        candidate_hrefs = visible_hrefs or [item["href"] for item in link_info]
+        candidates = visible_hrefs or [item["href"] for item in link_info]
+        fresh = [h for h in candidates if extract_photo_id(h) not in stale_ids]
 
-        # Only filter stale_ids if there are non-stale results available.
-        non_stale_hrefs = [
-            h for h in candidate_hrefs if extract_photo_id(h) not in stale_ids
-        ]
-        selected_hrefs = non_stale_hrefs if non_stale_hrefs else candidate_hrefs
-
-        for href in selected_hrefs:
+        for href in fresh or candidates:
             photo_id = extract_photo_id(href)
-            if photo_id in seen_ids:
-                continue
-            print(f"Adding new photo_id: {photo_id}")
-            seen_ids.add(photo_id)
-            hrefs.append(href)
+            if photo_id not in results:
+                print(f"Adding new photo_id: {photo_id}")
+                results[photo_id] = href
 
         print(
             f"[scroll {round_idx}] total_links={len(link_info)} "
-            f"visible_links={len(visible_hrefs)} unique_ids={len(seen_ids)}"
+            f"visible_links={len(visible_hrefs)} unique_ids={len(results)}"
         )
 
-        if round_idx >= 1 and len(seen_ids) == before_count:
+        if round_idx > 0 and len(results) == before_count:
             break
-
-        moved = page.evaluate(SCROLL_RESULTS_JS)
-        if not moved:
+        if not page.evaluate(SCROLL_RESULTS_JS):
             break
 
         with suppress(PlaywrightTimeoutError):
@@ -218,7 +205,7 @@ def collect_result_hrefs(
                 timeout=SCROLL_WAIT_TIMEOUT_MS,
             )
 
-    return hrefs, seen_ids
+    return results
 
 
 def wait_for_search_results(page: Page, stale_ids: set[str]) -> bool:
@@ -281,40 +268,29 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
     return body_text
 
 
-def verify_item_in_results(
-    page: Page, expected_filename: str, stale_ids: set[str] | None = None
+def verify_results(
+    page: Page, expected_filename: str, stale_ids: set[str]
 ) -> tuple[bool, str]:
-    """Open search results, read Info panel, and match exact full filename."""
-
-    result_links = page.locator(RESULT_LINK_SELECTOR)
-    try:
-        result_links.first.wait_for(state="attached", timeout=5_000)
-    except PlaywrightTimeoutError:
-        return False, "N/A (no clickable results)"
-
-    hrefs, seen_ids = collect_result_hrefs(
-        page, stale_ids=stale_ids, max_scrolls=12
-    )
-    print(f"Found {len(hrefs)} search results for '{expected_filename}'")
+    """Open collected results, read the Info panel, and match exact full filename."""
+    results = collect_result_hrefs(page, stale_ids)
+    print(f"Found {len(results)} search results for '{expected_filename}'")
     target_name = expected_filename.lower()
 
-    for href in hrefs:
+    for photo_id, href in results.items():
         item_url = urllib.parse.urljoin(PHOTOS_BASE_URL, href)
         page.goto(item_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
         time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
 
         info_text = read_photo_info_text(page, target_name)
-        if target_name not in info_text.lower():
-            found_names = ANY_FILENAME_RE.findall(info_text)
-            detail = ", ".join(dict.fromkeys(found_names)) or "no filename visible"
-            print(f"### NO MATCH ({extract_photo_id(href)}): saw [{detail}]")
-            continue
+        if target_name in info_text.lower():
+            return True, f"{photo_id} (exact filename)"
 
-        return True, f"{extract_photo_id(href)} (exact filename)"
+        found_names = ANY_FILENAME_RE.findall(info_text)
+        detail = ", ".join(dict.fromkeys(found_names)) or "no filename visible"
+        print(f"### NO MATCH ({photo_id}): saw [{detail}]")
 
-    if seen_ids:
-        return False, ", ".join(seen_ids)
-
+    if results:
+        return False, ", ".join(results)
     return False, "N/A (no matching filename found)"
 
 
