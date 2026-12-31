@@ -236,8 +236,8 @@ def search_and_verify(
     page: Page, query: str, expected_filename: str
 ) -> tuple[bool, str]:
     """Run a UI search for query and verify results strictly against filename."""
-    stale_ids = search_via_ui(page, query)
     print(f"Searching Google Photos for: {query}")
+    stale_ids = search_via_ui(page, query)
 
     if not wait_for_search_results(page, stale_ids):
         return False, "N/A (not found)"
