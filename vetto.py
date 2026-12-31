@@ -17,9 +17,16 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 MEDIA_EXTENSIONS = frozenset(
     {".jpg", ".jpeg", ".png", ".heic", ".webp", ".gif", ".mp4", ".mov"}
 )
+# --- Browser & network configuration ---
 CDP_URL = "http://127.0.0.1:9222"
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent / "chrome-cdp-profile"
 PHOTOS_BASE_URL = "https://photos.google.com/"
+CHROME_BINARIES = {
+    "win32": '& "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"',
+    "darwin": "/Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome",
+}
+DEFAULT_CHROME_BINARY = "google-chrome"
+
 ALLOWED_RESOURCE_TYPES = frozenset(
     {"stylesheet", "script", "font", "xhr", "fetch", "document"}
 )
@@ -86,11 +93,6 @@ SCROLL_RESULTS_JS = """() => {
     }
     return false;
 }"""
-CHROME_BINARIES = {
-    "win32": '& "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"',
-    "darwin": "/Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome",
-}
-DEFAULT_CHROME_BINARY = "google-chrome"
 
 
 class BrowserConnectionError(RuntimeError):
