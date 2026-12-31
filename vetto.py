@@ -122,14 +122,11 @@ def get_chrome_launch_command(
 def block_media(route: Route) -> None:
     """Abort image/video payloads while letting UI styles and scripts load."""
     request = route.request
-    if request.resource_type in ALLOWED_RESOURCE_TYPES:
-        route.continue_()
-        return
-
-    is_blocked = request.resource_type == "media" or any(
-        host in request.url for host in BLOCKED_URL_SUBSTRINGS
+    should_block = request.resource_type not in ALLOWED_RESOURCE_TYPES and (
+        request.resource_type == "media"
+        or any(substr in request.url for substr in BLOCKED_URL_SUBSTRINGS)
     )
-    if is_blocked:
+    if should_block:
         route.abort()
     else:
         route.continue_()
