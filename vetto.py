@@ -27,6 +27,11 @@ BLOCKED_URL_SUBSTRINGS = (
     "lh3.googleusercontent.com/pw/",
     "video-downloads.googleusercontent.com",
 )
+_EXT_ALTERNATION = "|".join(
+    re.escape(ext.lstrip("."))
+    for ext in sorted(MEDIA_EXTENSIONS, key=len, reverse=True)
+)
+ANY_FILENAME_RE = re.compile(rf"[^\s/\\]+\.(?:{_EXT_ALTERNATION})", re.IGNORECASE)
 PAGE_TIMEOUT_MS = 60_000
 INFO_PANEL_WAIT_SECONDS = 0.8
 INFO_BTN_SELECTOR = (
@@ -39,9 +44,6 @@ SCROLL_WAIT_TIMEOUT_MS = 2_500
 MAX_SCROLLS = 12
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
 PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
-ANY_FILENAME_RE = re.compile(
-    r"[^\s/\\]+\.(?:jpe?g|png|heic|webp|gif|mp4|mov)", re.IGNORECASE
-)
 EXTRACT_LINKS_JS = """els => els.map(el => {
     const rect = el.getBoundingClientRect();
     return {
