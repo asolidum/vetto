@@ -14,9 +14,6 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, Route, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-MEDIA_EXTENSIONS = frozenset(
-    {".jpg", ".jpeg", ".png", ".heic", ".webp", ".gif", ".mp4", ".mov"}
-)
 # --- Browser & network configuration ---
 CDP_URL = "http://127.0.0.1:9222"
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent / "chrome-cdp-profile"
@@ -33,6 +30,11 @@ ALLOWED_RESOURCE_TYPES = frozenset(
 BLOCKED_URL_SUBSTRINGS = (
     "lh3.googleusercontent.com/pw/",
     "video-downloads.googleusercontent.com",
+)
+
+# --- Supported media & filename patterns ---
+MEDIA_EXTENSIONS = frozenset(
+    {".jpg", ".jpeg", ".png", ".dng", ".heic", ".webp", ".gif", ".mp4", ".mov"}
 )
 _EXT_ALTERNATION = "|".join(
     re.escape(ext.lstrip("."))
