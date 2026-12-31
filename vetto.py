@@ -41,18 +41,23 @@ _EXT_ALTERNATION = "|".join(
     for ext in sorted(MEDIA_EXTENSIONS, key=len, reverse=True)
 )
 ANY_FILENAME_RE = re.compile(rf"[^\s/\\]+\.(?:{_EXT_ALTERNATION})", re.IGNORECASE)
+PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
+
+# --- Timeouts, retries & throttling ---
 PAGE_TIMEOUT_MS = 60_000
+SCROLL_WAIT_TIMEOUT_MS = 2_500
 INFO_PANEL_WAIT_SECONDS = 0.8
+MAX_SCROLLS = 12
+JITTER_RANGE_SECONDS = (10.0, 20.0)
+
+# --- Selectors & injected JS ---
 INFO_BTN_SELECTOR = (
     "[aria-label='Info'], [aria-label*='Open info'], "
     "[role='button']:has-text('Info'), button:has-text('Info')"
 )
 SEARCH_INPUT_SELECTOR = "input[role='combobox'][aria-label*='Search' i]"
-JITTER_RANGE_SECONDS = (10.0, 20.0)
-SCROLL_WAIT_TIMEOUT_MS = 2_500
-MAX_SCROLLS = 12
 RESULT_LINK_SELECTOR = "a[href*='/photo/'], a[href^='./photo/']"
-PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
+
 EXTRACT_LINKS_JS = """els => els.map(el => {
     const rect = el.getBoundingClientRect();
     return {
@@ -76,6 +81,7 @@ HAS_FRESH_LINK_JS = """({ selector, staleIds, photoIdPattern }) => {
 
 COUNT_LINKS_GREATER_JS = """({ selector, prevCount }) =>
     document.querySelectorAll(selector).length > prevCount"""
+
 SCROLL_RESULTS_JS = """() => {
     const beforeY = window.scrollY;
     window.scrollBy(0, Math.round(window.innerHeight * 1.8));
@@ -99,6 +105,9 @@ SCROLL_RESULTS_JS = """() => {
 
 class BrowserConnectionError(RuntimeError):
     """Raised when Vetto cannot attach to a running Chrome CDP session."""
+
+
+# --- Small helpers ---
 
 
 def extract_photo_id(href: str) -> str:
