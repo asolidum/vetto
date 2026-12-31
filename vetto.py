@@ -51,16 +51,20 @@ EXTRACT_LINKS_JS = """els => els.map(el => {
         visible: rect.width > 0 && rect.height > 0,
     };
 }).filter(item => Boolean(item.href))"""
-HAS_FRESH_LINK_JS = r"""({ selector, staleIds }) => {
+
+HAS_FRESH_LINK_JS = """({ selector, staleIds, photoIdPattern }) => {
+    const staleSet = new Set(staleIds);
+    const idRegex = new RegExp(photoIdPattern);
     const links = Array.from(document.querySelectorAll(selector));
     return links.some((el) => {
         const rect = el.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return false;
         const href = el.getAttribute("href") || "";
-        const match = href.match(/\/photo\/([^/?#]+)/);
-        return Boolean(match && !staleIds.includes(match[1]));
+        const match = href.match(idRegex);
+        return Boolean(match && !staleSet.has(match[1]));
     });
 }"""
+
 COUNT_LINKS_GREATER_JS = """({ selector, prevCount }) =>
     document.querySelectorAll(selector).length > prevCount"""
 SCROLL_RESULTS_JS = """() => {
@@ -320,10 +324,8 @@ def search_via_ui(page: Page, query: str) -> set[str]:
 
     # Snapshot home-timeline IDs so we can skip stale links during SPA transition.
     stale_ids = {
-        extract_photo_id(href)
-        for href in page.locator(RESULT_LINK_SELECTOR).evaluate_all(
-            "els => els.map(el => el.getAttribute('href')).filter(Boolean)"
-        )
+        extract_photo_id(item["href"])
+        for item in page.locator(RESULT_LINK_SELECTOR).evaluate_all(EXTRACT_LINKS_JS)
     }
 
     prev_url = page.url
