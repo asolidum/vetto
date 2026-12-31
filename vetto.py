@@ -187,65 +187,76 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
             page.close()
 
 
-def collect_result_hrefs(
-    page: Page, stale_ids: set[str], max_scrolls: int = MAX_SCROLLS
-) -> dict[str, str]:
-    """Scroll and collect ordered photo_id -> href mappings from the /search/ page."""
-    results: dict[str, str] = {}
-
-    for round_idx in range(max_scrolls + 1):
-        before_count = len(results)
-        link_info = page.locator(RESULT_LINK_SELECTOR).evaluate_all(EXTRACT_LINKS_JS)
-
-        visible_hrefs = [item["href"] for item in link_info if item["visible"]]
-        candidates = visible_hrefs or [item["href"] for item in link_info]
-        fresh = [h for h in candidates if extract_photo_id(h) not in stale_ids]
-
-        for href in fresh or candidates:
-            photo_id = extract_photo_id(href)
-            if photo_id not in results:
-                print(f"Adding new photo_id: {photo_id}")
-                results[photo_id] = href
-
-        print(
-            f"[scroll {round_idx}] total_links={len(link_info)} "
-            f"visible_links={len(visible_hrefs)} unique_ids={len(results)}"
-        )
-
-        if round_idx > 0 and len(results) == before_count:
-            break
-        if not page.evaluate(SCROLL_RESULTS_JS):
-            break
-
-        with suppress(PlaywrightTimeoutError):
-            page.wait_for_function(
-                COUNT_LINKS_GREATER_JS,
-                arg={"selector": RESULT_LINK_SELECTOR, "prevCount": len(link_info)},
-                timeout=SCROLL_WAIT_TIMEOUT_MS,
-            )
-
-    return results
+def print_summary(total_files: int, missing_files: list[tuple[str, str]]) -> None:
+    """Print backup verification totals and any missing filenames."""
+    print("\n--- Summary ---")
+    print(f"Found:   {total_files - len(missing_files)}")
+    print(f"Missing: {len(missing_files)}")
+    if not missing_files:
+        return
+    print("\nMissing files:")
+    for filename, gp_ref in missing_files:
+        print(f"  - {filename} | gp: {gp_ref}")
 
 
-def wait_for_search_results(page: Page, stale_ids: set[str]) -> bool:
-    """Wait for a fresh visible result link, falling back to any attached link."""
+# --- CLI & verification flow (top-to-bottom) ---
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Verify whether local media files are backed up to Google Photos."
+    )
+    parser.add_argument(
+        "folder", help="Path to the local folder containing media files."
+    )
+    args = parser.parse_args(argv)
+    check_folder(args.folder)
+
+
+def check_folder(folder_path: str) -> None:
+    """Verify whether media files in folder_path appear in Google Photos."""
+    folder = Path(folder_path)
+    if not folder.is_dir():
+        print(f"Error: '{folder_path}' is not a valid directory.")
+        sys.exit(1)
+
+    files = collect_media_files(folder)
+    if not files:
+        print("No media files found in folder.")
+        return
+
+    print(f"Found {len(files)} media files to check...\n")
+    missing: list[tuple[str, str]] = []
     try:
-        page.wait_for_function(
-            HAS_FRESH_LINK_JS,
-            arg={"selector": RESULT_LINK_SELECTOR, "staleIds": list(stale_ids)},
-            timeout=6_000,
-        )
-        return True
-    except PlaywrightTimeoutError:
-        try:
-            page.locator(RESULT_LINK_SELECTOR).first.wait_for(
-                state="attached", timeout=4_000
-            )
-            return True
-        except PlaywrightTimeoutError:
-            return False
+        with open_photos_tab() as page:
+            for idx, file_path in enumerate(files, 1):
+                found, gp_ref = check_media_file(page, file_path)
+                status = "FOUND" if found else "MISSING"
+                if not found:
+                    missing.append((file_path.name, gp_ref))
+                print(f"[{idx}/{len(files)}] {status}: {file_path.name} | gp: {gp_ref}")
                 if idx < len(files):
                     time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
+    except BrowserConnectionError as exc:
+        print(f"Error: {exc}")
+        sys.exit(1)
+
+    print_summary(len(files), missing)
+
+
+def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
+    """Search by full filename, falling back to stem, matching exact full name."""
+    full_query = file_path.name.strip()
+    found, gp_ref = search_and_verify(page, full_query, file_path.name)
+    if found:
+        return found, gp_ref
+
+    stem_query = file_path.stem.strip()
+    if stem_query != full_query:
+        print(f"No match for full filename; retrying with stem: {stem_query}")
+        return search_and_verify(page, stem_query, file_path.name)
+
+    return found, gp_ref
 
 
 def search_and_verify(
@@ -259,59 +270,6 @@ def search_and_verify(
         return False, "N/A (not found)"
 
     return verify_results(page, expected_filename, stale_ids)
-
-
-def read_photo_info_text(page: Page, target_name: str) -> str:
-    """Ensure the Info panel is open and return body text once metadata is readable."""
-    # Filter to visible nodes so hidden "Details" divs don't hijack .first.
-    details = page.get_by_text("Details", exact=True).filter(visible=True).first
-    info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
-    body_text = ""
-
-    for _ in range(4):
-        if details.count() == 0:
-            if info_btn.count() > 0:
-                info_btn.click()
-            else:
-                page.keyboard.press("i")
-
-        with suppress(PlaywrightTimeoutError):
-            details.wait_for(state="visible", timeout=2_500)
-
-        time.sleep(INFO_PANEL_WAIT_SECONDS)
-        body_text = page.inner_text("body")
-        has_target = target_name in body_text.lower()
-        has_any_filename = details.count() > 0 and ANY_FILENAME_RE.search(body_text)
-        if has_target or has_any_filename:
-            return body_text
-
-    return body_text
-
-
-def verify_results(
-    page: Page, expected_filename: str, stale_ids: set[str]
-) -> tuple[bool, str]:
-    """Open collected results, read the Info panel, and match exact full filename."""
-    results = collect_result_hrefs(page, stale_ids)
-    print(f"Found {len(results)} search results for '{expected_filename}'")
-    target_name = expected_filename.lower()
-
-    for photo_id, href in results.items():
-        item_url = urllib.parse.urljoin(PHOTOS_BASE_URL, href)
-        page.goto(item_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
-        time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
-
-        info_text = read_photo_info_text(page, target_name)
-        if target_name in info_text.lower():
-            return True, f"{photo_id} (exact filename)"
-
-        found_names = ANY_FILENAME_RE.findall(info_text)
-        detail = ", ".join(dict.fromkeys(found_names)) or "no filename visible"
-        print(f"### NO MATCH ({photo_id}): saw [{detail}]")
-
-    if results:
-        return False, ", ".join(results)
-    return False, "N/A (no matching filename found)"
 
 
 def search_via_ui(page: Page, query: str) -> set[str]:
@@ -350,72 +308,121 @@ def search_via_ui(page: Page, query: str) -> set[str]:
     return stale_ids
 
 
-def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
-    """Search by full filename, falling back to stem, matching exact full name."""
-    full_query = file_path.name.strip()
-    found, gp_ref = search_and_verify(page, full_query, file_path.name)
-    if found:
-        return found, gp_ref
-
-    stem_query = file_path.stem.strip()
-    if stem_query != full_query:
-        print(f"No match for full filename; retrying with stem: {stem_query}")
-        return search_and_verify(page, stem_query, file_path.name)
-
-    return found, gp_ref
-
-
-def print_summary(total_files: int, missing_files: list[tuple[str, str]]) -> None:
-    """Print backup verification totals and any missing filenames."""
-    print("\n--- Summary ---")
-    print(f"Found:   {total_files - len(missing_files)}")
-    print(f"Missing: {len(missing_files)}")
-    if not missing_files:
-        return
-    print("\nMissing files:")
-    for filename, gp_ref in missing_files:
-        print(f"  - {filename} | gp: {gp_ref}")
-
-
-def check_folder(folder_path: str) -> None:
-    """Verify whether media files in folder_path appear in Google Photos."""
-    folder = Path(folder_path)
-    if not folder.is_dir():
-        print(f"Error: '{folder_path}' is not a valid directory.")
-        sys.exit(1)
-
-    files = collect_media_files(folder)
-    if not files:
-        print("No media files found in folder.")
-        return
-
-    print(f"Found {len(files)} media files to check...\n")
-    missing: list[tuple[str, str]] = []
+def wait_for_search_results(page: Page, stale_ids: set[str]) -> bool:
+    """Wait for a fresh visible result link, falling back to any attached link."""
     try:
-        with open_photos_tab() as page:
-            for idx, file_path in enumerate(files, 1):
-                found, gp_ref = check_media_file(page, file_path)
-                status = "FOUND" if found else "MISSING"
-                if not found:
-                    missing.append((file_path.name, gp_ref))
-                print(f"[{idx}/{len(files)}] {status}: {file_path.name} | gp: {gp_ref}")
-                time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
-    except BrowserConnectionError as exc:
-        print(f"Error: {exc}")
-        sys.exit(1)
+        page.wait_for_function(
+            HAS_FRESH_LINK_JS,
+            arg={
+                "selector": RESULT_LINK_SELECTOR,
+                "staleIds": list(stale_ids),
+                "photoIdPattern": PHOTO_ID_RE.pattern,
+            },
+            timeout=FRESH_RESULT_TIMEOUT_MS,
+        )
+        return True
+    except PlaywrightTimeoutError:
+        try:
+            page.locator(RESULT_LINK_SELECTOR).first.wait_for(
+                state="attached", timeout=ATTACHED_RESULT_TIMEOUT_MS
+            )
+            return True
+        except PlaywrightTimeoutError:
+            return False
 
-    print_summary(len(files), missing)
+
+def collect_result_hrefs(
+    page: Page, stale_ids: set[str], max_scrolls: int = MAX_SCROLLS
+) -> dict[str, str]:
+    """Scroll and collect ordered photo_id -> href mappings from the /search/ page."""
+    results: dict[str, str] = {}
+
+    for round_idx in range(max_scrolls + 1):
+        before_count = len(results)
+        link_info = page.locator(RESULT_LINK_SELECTOR).evaluate_all(EXTRACT_LINKS_JS)
+
+        visible_hrefs = [item["href"] for item in link_info if item["visible"]]
+        candidates = visible_hrefs or [item["href"] for item in link_info]
+        pairs = [(extract_photo_id(h), h) for h in candidates]
+        fresh_pairs = [(pid, h) for pid, h in pairs if pid not in stale_ids]
+
+        for photo_id, href in fresh_pairs or pairs:
+            if photo_id not in results:
+                print(f"Adding new photo_id: {photo_id}")
+                results[photo_id] = href
+
+        print(
+            f"[scroll {round_idx}] total_links={len(link_info)} "
+            f"visible_links={len(visible_hrefs)} unique_ids={len(results)}"
+        )
+
+        if round_idx > 0 and len(results) == before_count:
+            break
+        if not page.evaluate(SCROLL_RESULTS_JS):
+            break
+
+        with suppress(PlaywrightTimeoutError):
+            page.wait_for_function(
+                COUNT_LINKS_GREATER_JS,
+                arg={"selector": RESULT_LINK_SELECTOR, "prevCount": len(link_info)},
+                timeout=SCROLL_WAIT_TIMEOUT_MS,
+            )
+
+    return results
 
 
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description="Verify whether local media files are backed up to Google Photos."
-    )
-    parser.add_argument(
-        "folder", help="Path to the local folder containing media files."
-    )
-    args = parser.parse_args(argv)
-    check_folder(args.folder)
+def verify_results(
+    page: Page, expected_filename: str, stale_ids: set[str]
+) -> tuple[bool, str]:
+    """Open collected results, read the Info panel, and match exact full filename."""
+    results = collect_result_hrefs(page, stale_ids)
+    print(f"Found {len(results)} search results for '{expected_filename}'")
+    target_name = expected_filename.lower()
+
+    for photo_id, href in results.items():
+        item_url = urllib.parse.urljoin(PHOTOS_BASE_URL, href)
+        page.goto(item_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+        time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
+
+        info_text = read_photo_info_text(page, target_name)
+        if target_name in info_text.lower():
+            return True, f"{photo_id} (exact filename)"
+
+        found_names = ANY_FILENAME_RE.findall(info_text)
+        detail = ", ".join(dict.fromkeys(found_names)) or "no filename visible"
+        print(f"### NO MATCH ({photo_id}): saw [{detail}]")
+
+    if results:
+        return False, ", ".join(results.keys())
+    return False, "N/A (no matching filename found)"
+
+
+def read_photo_info_text(page: Page, target_name: str) -> str:
+    """Ensure the Info panel is open and return body text once metadata is readable."""
+    target_lower = target_name.lower()
+    # Filter to visible nodes so hidden "Details" divs don't hijack .first.
+    details = page.get_by_text("Details", exact=True).filter(visible=True).first
+    info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
+    body_text = ""
+
+    for _ in range(INFO_PANEL_MAX_ATTEMPTS):
+        if details.count() == 0:
+            if info_btn.count() > 0:
+                info_btn.click()
+            else:
+                page.keyboard.press("i")
+
+        with suppress(PlaywrightTimeoutError):
+            details.wait_for(state="visible", timeout=INFO_PANEL_TIMEOUT_MS)
+
+        time.sleep(INFO_PANEL_WAIT_SECONDS)
+        body_text = page.inner_text("body")
+        has_target = target_lower in body_text.lower()
+        has_any_filename = details.count() > 0 and ANY_FILENAME_RE.search(body_text)
+        if has_target or has_any_filename:
+            return body_text
+
+    return body_text
 
 
 if __name__ == "__main__":
