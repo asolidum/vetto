@@ -230,6 +230,8 @@ def wait_for_search_results(page: Page, stale_ids: set[str]) -> bool:
             return True
         except PlaywrightTimeoutError:
             return False
+                if idx < len(files):
+                    time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
 
 
 def search_and_verify(
