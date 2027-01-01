@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import random
 import re
+import shutil
 import sys
 import time
 import urllib.parse
@@ -121,6 +122,54 @@ def extract_photo_id(href: str) -> str:
     return match.group(1) if match else href
 
 
+def extract_details_text(info_text: str) -> str:
+    """Return Info panel text starting after the last Details heading, if present."""
+    lines = info_text.splitlines()
+    details_indices = [
+        idx for idx, line in enumerate(lines) if line.strip() == "Details"
+    ]
+    if details_indices:
+        return "\n".join(lines[details_indices[-1] + 1 :])
+    return info_text
+
+
+def has_exact_filename(info_text: str, expected_filename: str) -> bool:
+    """Return True when expected_filename matches a full line in Details."""
+    target_lower = expected_filename.strip().lower()
+    details_text = extract_details_text(info_text)
+    return any(
+        line.strip().lower() == target_lower for line in details_text.splitlines()
+    )
+
+
+def resolve_backup_dir(image_dir: Path, backup_dir_path: str | None) -> Path:
+    """Resolve backup_dir, defaulting to <image_dir>_backup beside image_dir."""
+    if backup_dir_path is not None:
+        return Path(backup_dir_path).expanduser().resolve()
+    return image_dir.parent / f"{image_dir.name}_backup"
+
+
+def move_to_backup(
+    file_path: Path, backup_dir: Path, *, dry_run: bool = False
+) -> tuple[str, str]:
+    """Move file_path into backup_dir, returning (outcome, detail)."""
+    dest_path = backup_dir / file_path.name
+    if dest_path.exists() or dest_path.is_symlink():
+        prefix = "would skip" if dry_run else "skipped"
+        return "skipped", f"{prefix} (already exists: {dest_path})"
+
+    if dry_run:
+        return "would_move", f"would move -> {dest_path}"
+
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(file_path), str(dest_path))
+    except (OSError, shutil.Error) as exc:
+        return "failed", f"move failed: {exc}"
+
+    return "moved", f"moved -> {dest_path}"
+
+
 def get_chrome_launch_command(
     profile_dir: Path = DEFAULT_PROFILE_DIR,
     platform: str = sys.platform,
@@ -133,7 +182,8 @@ def get_chrome_launch_command(
     chrome_cmd = CHROME_BINARIES.get(platform, DEFAULT_CHROME_BINARY)
     return (
         f"{chrome_cmd} --remote-debugging-port={port} "
-        f'--remote-debugging-address={host} --user-data-dir="{profile_dir}" --no-first-run'
+        f'--remote-debugging-address={host} '
+        f'--user-data-dir="{profile_dir}" --no-first-run'
     )
 
 
@@ -192,16 +242,46 @@ def open_photos_tab(cdp_url: str = CDP_URL) -> Iterator[Page]:
             page.close()
 
 
-def print_summary(total_files: int, missing_files: list[tuple[str, str]]) -> None:
-    """Print backup verification totals and any missing filenames."""
+def print_summary(
+    total_files: int,
+    missing_files: list[tuple[str, str]],
+    *,
+    moved_count: int = 0,
+    skipped_files: list[tuple[str, str]] | None = None,
+    move_failures: list[tuple[str, str]] | None = None,
+    dry_run: bool = False,
+) -> None:
+    """Print backup verification totals, move outcomes, and missing filenames."""
+    skipped = skipped_files or []
+    failures = move_failures or []
+    found_count = total_files - len(missing_files)
+
     print("\n--- Summary ---")
-    print(f"Found:   {total_files - len(missing_files)}")
-    print(f"Missing: {len(missing_files)}")
-    if not missing_files:
-        return
-    print("\nMissing files:")
-    for filename, gp_ref in missing_files:
-        print(f"  - {filename} | gp: {gp_ref}")
+    print(f"{'Found:':<13}{found_count}")
+    move_label = "Would move:" if dry_run else "Moved:"
+    print(f"{move_label:<13}{moved_count}")
+    if skipped:
+        skip_label = "Would skip:" if dry_run else "Skipped:"
+        print(f"{skip_label:<13}{len(skipped)}")
+    if failures:
+        print(f"{'Move failed:':<13}{len(failures)}")
+    print(f"{'Missing:':<13}{len(missing_files)}")
+
+    if skipped:
+        heading = "\nFiles that would be skipped:" if dry_run else "\nSkipped files:"
+        print(heading)
+        for filename, detail in skipped:
+            print(f"  - {filename} | {detail}")
+
+    if failures:
+        print("\nMove failures:")
+        for filename, detail in failures:
+            print(f"  - {filename} | {detail}")
+
+    if missing_files:
+        print("\nMissing files:")
+        for filename, gp_ref in missing_files:
+            print(f"  - {filename} | gp: {gp_ref}")
 
 
 # --- CLI & verification flow (top-to-bottom) ---
@@ -209,44 +289,116 @@ def print_summary(total_files: int, missing_files: list[tuple[str, str]]) -> Non
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Verify whether local media files are backed up to Google Photos."
+        description=(
+            "Verify whether local media files are backed up to Google Photos "
+            "and move verified files to a backup directory."
+        )
     )
     parser.add_argument(
-        "folder", help="Path to the local folder containing media files."
+        "image_dir",
+        help="Path to the local directory containing media files.",
+    )
+    parser.add_argument(
+        "--backup-dir",
+        default=None,
+        help=(
+            "Directory to move verified files into "
+            "(defaults to <image_dir>_backup beside the resolved image_dir)."
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Verify files and report what would be moved or skipped "
+            "without creating the backup directory or moving files."
+        ),
     )
     args = parser.parse_args(argv)
-    check_folder(args.folder)
+    check_folder(args.image_dir, args.backup_dir, dry_run=args.dry_run)
 
 
-def check_folder(folder_path: str) -> None:
-    """Verify whether media files in folder_path appear in Google Photos."""
-    folder = Path(folder_path)
-    if not folder.is_dir():
-        print(f"Error: '{folder_path}' is not a valid directory.")
+def check_folder(
+    image_dir_path: str,
+    backup_dir_path: str | None = None,
+    *,
+    dry_run: bool = False,
+) -> None:
+    """Verify media files in image_dir_path and move confirmed ones to backup_dir."""
+    image_dir = Path(image_dir_path).expanduser().resolve()
+    if not image_dir.is_dir():
+        print(f"Error: '{image_dir_path}' is not a valid directory.")
         sys.exit(1)
 
-    files = collect_media_files(folder)
+    if backup_dir_path is not None and not backup_dir_path.strip():
+        print("Error: --backup-dir cannot be empty.")
+        sys.exit(1)
+
+    backup_dir = resolve_backup_dir(image_dir, backup_dir_path)
+    if backup_dir.exists() and not backup_dir.is_dir():
+        print(f"Error: backup path '{backup_dir}' exists and is not a directory.")
+        sys.exit(1)
+    if backup_dir == image_dir:
+        print(
+            f"Error: backup directory cannot be the same as image_dir ('{image_dir}')."
+        )
+        sys.exit(1)
+
+    files = collect_media_files(image_dir)
     if not files:
-        print("No media files found in folder.")
+        print("No media files found in image_dir.")
         return
 
-    print(f"Found {len(files)} media files to check...\n")
+    mode = " (dry run)" if dry_run else ""
+    print(f"Found {len(files)} media files to check{mode}...")
+    print(f"Backup directory: {backup_dir}\n")
+
     missing: list[tuple[str, str]] = []
+    skipped: list[tuple[str, str]] = []
+    move_failures: list[tuple[str, str]] = []
+    moved_count = 0
+
     try:
         with open_photos_tab() as page:
             for idx, file_path in enumerate(files, 1):
                 found, gp_ref = check_media_file(page, file_path)
-                status = "FOUND" if found else "MISSING"
-                if not found:
+                if found:
+                    outcome, move_detail = move_to_backup(
+                        file_path, backup_dir, dry_run=dry_run
+                    )
+                    if outcome in {"moved", "would_move"}:
+                        moved_count += 1
+                    elif outcome == "skipped":
+                        skipped.append((file_path.name, move_detail))
+                    else:
+                        move_failures.append((file_path.name, move_detail))
+                    print(
+                        f"[{idx}/{len(files)}] FOUND: {file_path.name} "
+                        f"| gp: {gp_ref} | {move_detail}"
+                    )
+                else:
                     missing.append((file_path.name, gp_ref))
-                print(f"[{idx}/{len(files)}] {status}: {file_path.name} | gp: {gp_ref}")
+                    print(
+                        f"[{idx}/{len(files)}] MISSING: {file_path.name} "
+                        f"| gp: {gp_ref}"
+                    )
+
                 if idx < len(files):
                     time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
     except BrowserConnectionError as exc:
         print(f"Error: {exc}")
         sys.exit(1)
 
-    print_summary(len(files), missing)
+    print_summary(
+        len(files),
+        missing,
+        moved_count=moved_count,
+        skipped_files=skipped,
+        move_failures=move_failures,
+        dry_run=dry_run,
+    )
+    if move_failures:
+        sys.exit(1)
 
 
 def check_media_file(page: Page, file_path: Path) -> tuple[bool, str]:
@@ -382,18 +534,17 @@ def verify_results(
     """Open collected results, read the Info panel, and match exact full filename."""
     results = collect_result_hrefs(page, stale_ids)
     print(f"Found {len(results)} search results for '{expected_filename}'")
-    target_name = expected_filename.lower()
 
     for photo_id, href in results.items():
         item_url = urllib.parse.urljoin(PHOTOS_BASE_URL, href)
         page.goto(item_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
         time.sleep(random.uniform(*JITTER_RANGE_SECONDS))
 
-        info_text = read_photo_info_text(page, target_name)
-        if target_name in info_text.lower():
+        info_text = read_photo_info_text(page, expected_filename)
+        if has_exact_filename(info_text, expected_filename):
             return True, f"{photo_id} (exact filename)"
 
-        found_names = ANY_FILENAME_RE.findall(info_text)
+        found_names = ANY_FILENAME_RE.findall(extract_details_text(info_text))
         detail = ", ".join(dict.fromkeys(found_names)) or "no filename visible"
         print(f"### NO MATCH ({photo_id}): saw [{detail}]")
 
@@ -404,7 +555,6 @@ def verify_results(
 
 def read_photo_info_text(page: Page, target_name: str) -> str:
     """Ensure the Info panel is open and return body text once metadata is readable."""
-    target_lower = target_name.lower()
     # Filter to visible nodes so hidden "Details" divs don't hijack .first.
     details = page.get_by_text("Details", exact=True).filter(visible=True).first
     info_btn = page.locator(INFO_BTN_SELECTOR).filter(visible=True).first
@@ -422,8 +572,9 @@ def read_photo_info_text(page: Page, target_name: str) -> str:
 
         time.sleep(INFO_PANEL_WAIT_SECONDS)
         body_text = page.inner_text("body")
-        has_target = target_lower in body_text.lower()
-        has_any_filename = details.count() > 0 and ANY_FILENAME_RE.search(body_text)
+        details_text = extract_details_text(body_text)
+        has_target = has_exact_filename(body_text, target_name)
+        has_any_filename = details.count() > 0 and ANY_FILENAME_RE.search(details_text)
         if has_target or has_any_filename:
             return body_text
 
