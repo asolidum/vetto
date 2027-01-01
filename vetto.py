@@ -45,8 +45,13 @@ PHOTO_ID_RE = re.compile(r"/photo/([^/?#]+)")
 
 # --- Timeouts, retries & throttling ---
 PAGE_TIMEOUT_MS = 60_000
+SEARCH_INPUT_TIMEOUT_MS = 10_000
+FRESH_RESULT_TIMEOUT_MS = 6_000
+ATTACHED_RESULT_TIMEOUT_MS = 4_000
 SCROLL_WAIT_TIMEOUT_MS = 2_500
+INFO_PANEL_TIMEOUT_MS = 2_500
 INFO_PANEL_WAIT_SECONDS = 0.8
+INFO_PANEL_MAX_ATTEMPTS = 4
 MAX_SCROLLS = 12
 JITTER_RANGE_SECONDS = (10.0, 20.0)
 
@@ -288,7 +293,7 @@ def search_via_ui(page: Page, query: str) -> set[str]:
         if toggle.count() > 0:
             toggle.click()
 
-    search_box.wait_for(state="visible", timeout=10_000)
+    search_box.wait_for(state="visible", timeout=SEARCH_INPUT_TIMEOUT_MS)
 
     # Snapshot home-timeline IDs so we can skip stale links during SPA transition.
     stale_ids = {
